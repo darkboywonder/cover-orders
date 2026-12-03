@@ -11,7 +11,7 @@ use Symfony\Component\HttpFoundation\Response;
  * arrive over TLS. Behind a load balancer this relies on trusted proxy headers
  * (TRUSTED_PROXIES) so that Request::secure() reflects the original scheme.
  */
-class EnsureWebhookIsSecure
+class RequireHttpsForWebhooks
 {
     public function handle(Request $request, Closure $next): Response
     {

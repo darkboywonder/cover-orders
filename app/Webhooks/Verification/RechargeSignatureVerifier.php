@@ -2,10 +2,13 @@
 
 namespace App\Webhooks\Verification;
 
+use App\Models\Shop;
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
 
 /**
- * Verifies Recharge webhooks against the store's API client secret.
+ * Verifies Recharge webhooks against the store's API client secret. The store comes
+ * from the {shop} segment of the webhook URL, bound to a Shop before this runs.
  *
  * Preferred scheme: X-Recharge-Webhook-Signature "t=<epoch>,v1=<hex>" where
  * v1 = hex(HMAC-SHA256("<t>.<raw body>", secret)). The signed timestamp must be
@@ -15,15 +18,26 @@ use Carbon\CarbonImmutable;
  * Legacy scheme (optional): X-Recharge-Hmac-Sha256 = hex(sha256(secret . raw body)).
  * It carries no timestamp, so it is accepted only when explicitly allowed.
  */
-class RechargeSignatureVerifier
+class RechargeSignatureVerifier implements WebhookSignatureVerifier
 {
     public function __construct(
         private readonly int $toleranceSeconds,
         private readonly bool $allowLegacySignature,
     ) {}
 
-    public function verify(string $rawBody, ?string $secret, ?string $signatureHeader, ?string $legacyHeader): void
+    public function verify(Request $request): void
     {
+        $shop = $request->route('shop');
+
+        if (! $shop instanceof Shop) {
+            throw new InvalidWebhookSignature('Recharge webhook route did not resolve a shop.');
+        }
+
+        $rawBody = $request->getContent();
+        $secret = $shop->recharge_webhook_secret;
+        $signatureHeader = $request->header('X-Recharge-Webhook-Signature');
+        $legacyHeader = $request->header('X-Recharge-Hmac-Sha256');
+
         if ($secret === null || $secret === '') {
             throw new InvalidWebhookSignature('Recharge webhook secret is not configured for this shop.');
         }

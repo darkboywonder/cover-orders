@@ -27,7 +27,7 @@ class DemoShopSeeder extends Seeder
         $this->command?->info('Recharge webhook URL: '.str_replace(
             'resource/event',
             '{topic}',
-            route('webhooks.recharge', ['shopUuid' => $shop->uuid, 'topic' => 'resource/event']),
+            route('webhooks.recharge', ['shop' => $shop, 'topic' => 'resource/event']),
         ));
     }
 }

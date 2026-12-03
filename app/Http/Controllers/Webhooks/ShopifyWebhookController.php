@@ -6,15 +6,14 @@ use App\Enums\WebhookSource;
 use App\Http\Controllers\Controller;
 use App\Http\Middleware\LogWebhookRequest;
 use App\Models\Shop;
-use App\Webhooks\Verification\InvalidWebhookSignature;
-use App\Webhooks\Verification\ShopifySignatureVerifier;
 use App\Webhooks\WebhookInbox;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
- * Receives every Shopify topic on one URL. Verify, store, enqueue, acknowledge:
- * Shopify allows five seconds, so no business logic runs here.
+ * Receives every Shopify topic on one URL. Store, enqueue, acknowledge: Shopify
+ * allows five seconds, so no business logic runs here. The VerifyWebhookSignature
+ * middleware has already checked the HMAC before this runs.
  */
 class ShopifyWebhookController extends Controller
 {
@@ -26,35 +25,26 @@ class ShopifyWebhookController extends Controller
         'x-shopify-triggered-at', 'x-shopify-api-version',
     ];
 
-    public function __invoke(Request $request, ShopifySignatureVerifier $verifier, WebhookInbox $inbox): JsonResponse
+    public function __invoke(Request $request, WebhookInbox $inbox): JsonResponse
     {
         $topic = $request->header('X-Shopify-Topic');
         $shopDomain = $request->header('X-Shopify-Shop-Domain');
         $webhookId = $request->header('X-Shopify-Webhook-Id');
 
         LogWebhookRequest::addContext($request, [
-            'source' => WebhookSource::Shopify->value,
             'topic' => $topic,
             'shop' => $shopDomain,
             'webhook_id' => $webhookId,
             'event_id' => $request->header('X-Shopify-Event-Id'),
         ]);
 
-        $rawBody = $request->getContent();
-
-        try {
-            $verifier->verify($rawBody, $request->header('X-Shopify-Hmac-Sha256'));
-        } catch (InvalidWebhookSignature $exception) {
-            LogWebhookRequest::addContext($request, ['outcome' => 'rejected', 'reason' => $exception->getMessage()]);
-
-            abort(401, 'Invalid signature.');
-        }
-
         if (! $topic || ! $shopDomain) {
             LogWebhookRequest::addContext($request, ['outcome' => 'rejected', 'reason' => 'Missing topic or shop domain.']);
 
             abort(400, 'Missing X-Shopify-Topic or X-Shopify-Shop-Domain.');
         }
+
+        $rawBody = $request->getContent();
 
         // A correctly signed delivery proves the shop installed our app, so the shop can be created on first sight.
         $shop = Shop::firstOrCreate(['shopify_domain' => strtolower($shopDomain)]);

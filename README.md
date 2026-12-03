@@ -107,7 +107,7 @@ php artisan test
 Shopify ──POST /webhooks/shopify──────────────────┐
 Recharge ─POST /webhooks/recharge/{shop}/{topic}──┤
                                                   ▼
-                1. verify HMAC on the raw body (401 if bad)
+                1. middleware verifies HMAC on the raw body (401 if bad)
                 2. store in webhook_events (encrypted, unique per delivery)
                 3. queue ProcessWebhookEvent, return 200 straight away
                                                   │
@@ -172,11 +172,11 @@ Replay and future reconciliation feed the **same handlers**. Every handler is id
 
 | | Path | How |
 |---|---|---|
-| ✅ | Verify signatures on the raw body | `ShopifySignatureVerifier`, `RechargeSignatureVerifier`. Bad, missing or foreign-shop signatures return 401 and nothing is stored. |
+| ✅ | Verify signatures on the raw body | `VerifyWebhookSignature` middleware runs before the controller and picks `ShopifySignatureVerifier` or `RechargeSignatureVerifier` per route. Bad, missing or foreign-shop signatures return 401 and nothing is parsed, stored or queued. |
 | ✅ | Constant-time comparison | `hash_equals` everywhere |
 | ✅ | Per-store secrets for Recharge | Secret looked up from the shop in the URL and stored encrypted (`encrypted` cast). Unknown shop returns 404. |
 | ✅ | Replay-attack defense | Recharge: signed timestamp checked against a configurable window that defaults to **48h**. A 5-minute window would reject Recharge's own retries, which run for 2 days. Shopify sends **no signed timestamp** (only the body is signed; `Triggered-At` and `Webhook-Id` can be altered), so a time check there proves nothing. The real defense is layered: inbox dedup, then unique domain keys (one coverage per order), then the stale-`updated_at` guard on the signed body. A replayed body under a forged new `Webhook-Id` still can't create a second billable record (tested). |
-| ✅ | HTTPS only | `EnsureWebhookIsSecure` returns 403 for plain HTTP in production. `TRUSTED_PROXIES` makes it work behind a load balancer that handles TLS. |
+| ✅ | HTTPS only | `RequireHttpsForWebhooks` returns 403 for plain HTTP in production. `TRUSTED_PROXIES` makes it work behind a load balancer that handles TLS. |
 | ✅ | No CSRF or session on webhook routes | `routes/webhooks.php` is registered outside the `web` group; the signature is the authentication. |
 | ✅ | PII at rest | Raw payloads are encrypted; signature headers are not stored. |
 | ⏭️ | TLS and HSTS at the edge; request body size cap | Infrastructure |
@@ -188,7 +188,7 @@ Replay and future reconciliation feed the **same handlers**. Every handler is id
 
 | | Path | How |
 |---|---|---|
-| ✅ | Acknowledge within 5 seconds | The controller only verifies, stores and queues. All business logic runs in `ProcessWebhookEvent`. |
+| ✅ | Acknowledge within 5 seconds | Middleware verifies; the controller only stores and queues. All business logic runs in `ProcessWebhookEvent`. |
 | ✅ | Idempotent ingest | Unique `(source, dedup_key)` plus `createOrFirst`. Duplicates get a 200 and are not queued again. |
 | ✅ | Idempotent processing | Upserts on natural keys, a unique coverage per order, and an early return for events already processed |
 | ✅ | Same order from two platforms | A recurring order arrives as Recharge `order/*` **and** Shopify `orders/create`. Both write to one `orders` row; billed once whichever arrives first (tested both ways). |
@@ -253,9 +253,9 @@ Replay and future reconciliation feed the **same handlers**. Every handler is id
 | Path | What |
 |---|---|
 | `routes/webhooks.php` | The two webhook endpoints |
-| `app/Http/Controllers/Webhooks/` | Verify, store, queue, acknowledge |
-| `app/Http/Middleware/` | `LogWebhookRequest`, `EnsureWebhookIsSecure` |
-| `app/Webhooks/Verification/` | Signature verifiers |
+| `app/Http/Controllers/Webhooks/` | Store, queue, acknowledge |
+| `app/Http/Middleware/` | `LogWebhookRequest`, `RequireHttpsForWebhooks`, `VerifyWebhookSignature` |
+| `app/Webhooks/Verification/` | Signature verifiers behind the `WebhookSignatureVerifier` interface |
 | `app/Webhooks/WebhookInbox.php` | Idempotent storage and dispatch |
 | `app/Jobs/ProcessWebhookEvent.php` | Retries, backoff, dead letter |
 | `app/Webhooks/WebhookEventProcessor.php` | Topic → handler routing, transaction, outcome |
@@ -264,4 +264,4 @@ Replay and future reconciliation feed the **same handlers**. Every handler is id
 | `app/Coverage/CoverageService.php` | All coverage and billing rules |
 | `app/Console/Commands/` | `webhooks:simulate`, `webhooks:replay`, `coverage:report` |
 | `tests/Fixtures/` | Shopify and Recharge payloads following the documented schemas |
-| `tests/Feature`, `tests/Unit` | 62 tests: signatures, dedup, lifecycle, ordering, replay, parsing |
+| `tests/Feature`, `tests/Unit` | 65 tests: signatures, dedup, lifecycle, ordering, replay, parsing |
